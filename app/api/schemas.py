@@ -41,12 +41,24 @@ class ConfirmRequest(BaseModel):
     decision: Literal["approve", "cancel"]
 
 
+class TraceStep(BaseModel):
+    """Single safe execution step observed from LangGraph messages/state."""
+
+    step: Literal["tool_call", "confirmation"]
+    status: str
+    tool: str | None = None
+    args: dict[str, Any] | None = None
+    action_type: str | None = None
+    confirmation_id: str | None = None
+
+
 class ChatResponse(BaseModel):
     """Unified chat / confirmation response."""
 
     status: Literal["ok", "confirmation_required"]
     reply: str
     confirmation: dict[str, Any] | None = None
+    trace: list[TraceStep] = Field(default_factory=list)
 
 
 class SessionMenuResponse(BaseModel):

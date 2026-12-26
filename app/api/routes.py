@@ -14,6 +14,7 @@ from app.api.schemas import (
     LoginRequest,
     LoginResponse,
     SessionMenuResponse,
+    TraceStep,
 )
 from app.logging_config import get_logger
 from app.services import billing_service, session_service
@@ -103,6 +104,14 @@ def chat(
                 "Please approve or cancel it via /chat/confirm before continuing."
             ),
             confirmation=pending,
+            trace=[
+                TraceStep(
+                    step="confirmation",
+                    status="waiting_for_confirmation",
+                    action_type=pending.get("action_type"),
+                    confirmation_id=pending.get("confirmation_id"),
+                )
+            ],
         )
 
     result = runner.chat(

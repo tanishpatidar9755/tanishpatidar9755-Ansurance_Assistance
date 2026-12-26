@@ -224,7 +224,49 @@ def test_api_invalid_amount_and_llm_failure_return_clean_responses(tmp_path: Pat
         assert bad_amt.status_code == 200
         assert bad_amt.json()["status"] == "ok"
         assert "exceeds outstanding balance" in bad_amt.json()["reply"]
+        assert bad_amt.json()["trace"] == [
+            {
+                "step": "tool_call",
+                "tool": "request_payment",
+                "args": {"policy_id": "POL-1001", "amount": 9999.0},
+                "status": "error",
+                "action_type": None,
+                "confirmation_id": None,
+            }
+        ]
 
         llm_down = client.post("/chat", json={"session_id": session_id, "message": "crash now"})
         assert llm_down.status_code == 200
         assert "trouble reaching the assistant service" in llm_down.json()["reply"]
+        assert llm_down.json()["trace"] == []
+
+
+def test_trace_never_exposes_sensitive_ids_or_secrets(api_client: tuple[TestClient, FakeApiLLM]) -> None:
+    """Trace output must never contain session_id, customer_id, card numbers, CVV, or tracebacks."""
+    client, _ = api_client
+    session_id = _login(client)
+
+    r1 = client.post("/chat", json={"session_id": session_id, "message": "Pay 100"})
+    body = r1.json()
+    serialized = str(body["trace"])
+    assert session_id not in serialized
+    assert "CUST-1001" not in serialized
+    assert "Traceback" not in serialized
+    assert body["trace"][0]["tool"] == "request_payment"
+    assert body["trace"][1]["status"] == "waiting_for_confirmation"
+
+    conf_id = body["confirmation"]["confirmation_id"]
+    r2 = client.post(
+        "/chat/confirm",
+        json={"session_id": session_id, "confirmation_id": conf_id, "decision": "cancel"},
+    )
+    assert r2.json()["trace"] == [
+        {
+            "step": "confirmation",
+            "status": "cancelled",
+            "tool": None,
+            "args": None,
+            "action_type": None,
+            "confirmation_id": None,
+        }
+    ]

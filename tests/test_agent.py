@@ -93,6 +93,20 @@ def test_payment_interrupt_and_resume_confirm_and_wrapup_menu(agent_db: tuple[st
 
     assert paused["status"] == "confirmation_required"
     assert paused["confirmation"]["action_type"] == "make_payment"
+    assert paused["trace"] == [
+        {
+            "step": "tool_call",
+            "tool": "request_payment",
+            "args": {"policy_id": "POL-1001", "amount": 100.0},
+            "status": "ok",
+        },
+        {
+            "step": "confirmation",
+            "status": "waiting_for_confirmation",
+            "action_type": "make_payment",
+            "confirmation_id": paused["confirmation"]["confirmation_id"],
+        },
+    ]
 
     # Balance MUST NOT be deducted before user confirms
     bal_before = billing_service.check_balance(db_file, customer_id, session_id)
@@ -101,6 +115,7 @@ def test_payment_interrupt_and_resume_confirm_and_wrapup_menu(agent_db: tuple[st
     # Resume with explicit confirmation
     completed = runner.resume_confirmation(session_id, customer_id, approved=True, db_path=db_file)
     assert completed["status"] == "ok"
+    assert completed["trace"] == [{"step": "confirmation", "status": "executed"}]
     assert "Payment confirmed!" in completed["reply"]
     assert "check_balance" in completed["reply"]
     assert "make_payment" not in completed["reply"]

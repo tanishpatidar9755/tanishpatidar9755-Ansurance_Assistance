@@ -99,7 +99,19 @@ Dependencies sirf neeche ki taraf flow karti hain:
 **Files created:**
 - `README.md` — Project overview, Windows setup, `.env` variables, synthetic demo login accounts, API docs with request/response examples, Mermaid architecture & two-step confirmation sequence diagrams, 35-case test table, design decisions, limitations, and future scope.
 
-## Step 9 — Optional Demo UI (`streamlit_app.py`) *(Pending)*
+## Step 9 — Streamlit Demo UI & Execution Trace *(Done)*
+**Files created / updated:**
+- `app/agent/graph.py` — `BillingAgentRunner` ab actual turn messages/state se sanitized `trace` list build karta hai (`tool_call`, `args`, `status`, `waiting_for_confirmation`, `executed`, `cancelled`, `error`), bina kisi `customer_id`, `session_id`, card data, secret, ya stack trace ke.
+- `app/api/schemas.py` & `app/api/routes.py` — `TraceStep` model aur `ChatResponse.trace` field add kiya.
+- `streamlit_app.py` — Demo login sidebar, chat interface, har bot reply ke neeche **"Behind the scenes"** expander (`trace` render karta hai), aur Approve/Cancel confirmation buttons.
+- `tests/test_agent.py` & `tests/test_api.py` — Trace assertions aur `test_trace_never_exposes_sensitive_ids_or_secrets` add kiya.
+
+**Verified:** `36 passed` (offline, fake LLM)
+
+## Step 10 — Free Deployment Configs *(Done)*
+- `render.yaml` — Render.com free web service blueprint for the FastAPI backend.
+- `Dockerfile` & `start.sh` — Hugging Face Spaces (Docker) single-URL deployment running FastAPI (`8080`) + Streamlit (`7860`).
+- `streamlit_app.py` — Reads optional `API_BASE_URL` env var for seamless cloud deployment.
 - `README.md` with setup instructions, API docs, demo credentials, and Mermaid architecture + workflow diagrams.
 
 ## Step 8 — Optional Demo UI *(Pending)*

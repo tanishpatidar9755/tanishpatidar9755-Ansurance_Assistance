@@ -14,7 +14,7 @@ from langgraph.types import Command, interrupt
 
 from app.agent.state import AgentState
 from app.config import Settings, get_settings
-from app.logging_config import get_logger
+from app.logging_config import get_logger, redact_sensitive_text
 from app.services import billing_service, session_service
 from app.services.exceptions import BillingServiceError
 from app.tools import ALL_BILLING_TOOLS
@@ -206,6 +206,88 @@ def build_billing_graph(
     return graph.compile(checkpointer=saver)
 
 
+_SENSITIVE_ARG_KEYS = {
+    "customer_id",
+    "session_id",
+    "db_path",
+    "token",
+    "secret",
+    "password",
+    "api_key",
+    "cvv",
+    "cvc",
+}
+
+
+def _sanitize_trace_args(args: dict[str, Any]) -> dict[str, Any]:
+    """Strip internal/sensitive keys and redact card/CVV patterns in tool args."""
+    safe: dict[str, Any] = {}
+    for key, value in args.items():
+        if key.lower() in _SENSITIVE_ARG_KEYS:
+            continue
+        safe[key] = redact_sensitive_text(value) if isinstance(value, str) else value
+    return safe
+
+
+def _build_turn_trace(
+    new_messages: list[AnyMessage],
+    result: dict[str, Any],
+    is_resume: bool = False,
+    resume_approved: bool | None = None,
+) -> list[dict[str, Any]]:
+    """Build an execution trace strictly from this turn's LangGraph messages and interrupt state."""
+    tool_statuses: dict[str, str] = {}
+    for msg in new_messages:
+        if isinstance(msg, ToolMessage):
+            tc_id = getattr(msg, "tool_call_id", "")
+            status = "ok"
+            try:
+                parsed = json.loads(str(msg.content))
+                if isinstance(parsed, dict) and parsed.get("ok") is False:
+                    status = "error"
+            except json.JSONDecodeError:
+                pass
+            if tc_id:
+                tool_statuses[tc_id] = status
+
+    trace: list[dict[str, Any]] = []
+    for msg in new_messages:
+        if isinstance(msg, AIMessage):
+            for tc in getattr(msg, "tool_calls", None) or []:
+                tc_id = str(tc.get("id", ""))
+                trace.append(
+                    {
+                        "step": "tool_call",
+                        "tool": str(tc.get("name", "")),
+                        "args": _sanitize_trace_args(dict(tc.get("args") or {})),
+                        "status": tool_statuses.get(tc_id, "ok"),
+                    }
+                )
+
+    interrupts = result.get("__interrupt__")
+    if interrupts:
+        payload = interrupts[0].value
+        trace.append(
+            {
+                "step": "confirmation",
+                "status": "waiting_for_confirmation",
+                "action_type": payload.get("action_type"),
+                "confirmation_id": payload.get("confirmation_id"),
+            }
+        )
+    elif is_resume:
+        reply_text = str(new_messages[-1].content) if new_messages else ""
+        if resume_approved is False:
+            conf_status = "cancelled"
+        elif reply_text.startswith(("Could not complete", "I'm sorry")):
+            conf_status = "error"
+        else:
+            conf_status = "executed"
+        trace.append({"step": "confirmation", "status": conf_status})
+
+    return trace
+
+
 class BillingAgentRunner:
     """Thin convenience wrapper for running chat turns and confirmation resumes by session_id."""
 
@@ -226,15 +308,21 @@ class BillingAgentRunner:
             }
         }
 
+    def _prev_message_count(self, cfg: dict[str, Any]) -> int:
+        snapshot = self.graph.get_state(cfg)
+        if snapshot and snapshot.values:
+            return len(snapshot.values.get("messages", []))
+        return 0
+
     def chat(
         self, session_id: str, customer_id: str, message: str, db_path: str | None = None
     ) -> dict[str, Any]:
         """Send a user message and return either a reply or a pending interrupt payload."""
-        result = self.graph.invoke(
-            {"messages": [("user", message)]},
-            config=self._config(session_id, customer_id, db_path),
-        )
-        return self._format_result(result)
+        cfg = self._config(session_id, customer_id, db_path)
+        prev_len = self._prev_message_count(cfg)
+        result = self.graph.invoke({"messages": [("user", message)]}, config=cfg)
+        new_messages = result.get("messages", [])[prev_len:]
+        return self._format_result(result, new_messages)
 
     def get_pending_interrupt(
         self, session_id: str, customer_id: str, db_path: str | None = None
@@ -251,14 +339,22 @@ class BillingAgentRunner:
         self, session_id: str, customer_id: str, approved: bool, db_path: str | None = None
     ) -> dict[str, Any]:
         """Resume an interrupted payment/AutoPay confirmation with explicit user approval."""
-        result = self.graph.invoke(
-            Command(resume={"approved": approved}),
-            config=self._config(session_id, customer_id, db_path),
-        )
-        return self._format_result(result)
+        cfg = self._config(session_id, customer_id, db_path)
+        prev_len = self._prev_message_count(cfg)
+        result = self.graph.invoke(Command(resume={"approved": approved}), config=cfg)
+        new_messages = result.get("messages", [])[prev_len:]
+        return self._format_result(result, new_messages, is_resume=True, resume_approved=approved)
 
     @staticmethod
-    def _format_result(result: dict[str, Any]) -> dict[str, Any]:
+    def _format_result(
+        result: dict[str, Any],
+        new_messages: list[AnyMessage],
+        is_resume: bool = False,
+        resume_approved: bool | None = None,
+    ) -> dict[str, Any]:
+        trace = _build_turn_trace(
+            new_messages, result, is_resume=is_resume, resume_approved=resume_approved
+        )
         interrupts = result.get("__interrupt__")
         if interrupts:
             payload = interrupts[0].value
@@ -266,6 +362,7 @@ class BillingAgentRunner:
                 "status": "confirmation_required",
                 "reply": payload.get("prompt", "Please confirm or cancel."),
                 "confirmation": payload,
+                "trace": trace,
             }
         messages = result.get("messages", [])
         reply_text = str(messages[-1].content) if messages else ""
@@ -273,4 +370,5 @@ class BillingAgentRunner:
             "status": "ok",
             "reply": reply_text,
             "confirmation": None,
+            "trace": trace,
         }
