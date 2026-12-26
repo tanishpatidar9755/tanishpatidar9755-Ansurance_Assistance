@@ -58,10 +58,13 @@ Dependencies sirf neeche ki taraf flow karti hain:
 
 ---
 
-## Step 4 — `tools` Layer & Tests *(Pending)*
-- LLM-callable tool wrappers (`check_balance`, `payment_history`, `add_payment_method`, `update_payment_method`, `request_payment`, `request_autopay`, `get_wrapup_menu`).
-- `customer_id` aur `session_id` server-side `RunnableConfig` se inject honge (LLM ko kabhi nahi milenge).
-- `confirm_and_make_payment` aur `confirm_autopay_enrollment` LLM tools nahi honge.
+## Step 4 — `tools` Layer & Tests *(Done)*
+**Files created:**
+- `app/tools/__init__.py`
+- `app/tools/billing_tools.py` — 8 LLM-callable tools (`check_balance`, `get_payment_history`, `list_payment_methods`, `add_payment_method`, `update_payment_method`, `request_payment`, `request_autopay`, `get_wrapup_menu`). `customer_id` aur `session_id` sirf `RunnableConfig` se inject hote hain; `confirm_and_make_payment` aur `confirm_autopay_enrollment` tools ke roop mein exposed nahi hain; domain errors clean JSON error messages return karte hain.
+- `tests/test_tools.py` — 5 tests (LLM schema isolation check, no confirmation tool check, tool CRUD/wrap-up flow, pending-only staging check, clean error handling).
+
+**Verified:** `21 passed` (Step 1 + Step 2 + Step 3 + Step 4)
 
 ## Step 5 — `agent` Layer & Tests *(Pending)*
 - LangGraph `StateGraph` with `interrupt` for explicit user confirmation on Payment & AutoPay.
