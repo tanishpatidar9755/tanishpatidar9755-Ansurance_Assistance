@@ -76,12 +76,30 @@ Dependencies sirf neeche ki taraf flow karti hain:
 
 **Verified:** `27 passed` (Step 1 + Step 2 + Step 3 + Step 4 + Step 5)
 
-## Step 6 — `api` Layer & Tests *(Pending)*
-- FastAPI routes (`/health`, `/auth/login`, `/chat`, `/chat/confirm`, `/session/{session_id}`).
-- Mask/reject full card numbers or CVVs in chat input **before** reaching LLM, logs, or checkpointer.
-- Integration tests with `TestClient` / `httpx`.
+## Step 6 — `api` Layer & Tests *(Done)*
+**Files created / updated:**
+- `app/services/billing_service.py` — Added `get_pending_confirmation_for_session` helper.
+- `app/agent/graph.py` — Added `get_pending_interrupt` helper on `BillingAgentRunner`.
+- `app/api/__init__.py`
+- `app/api/schemas.py` — Pydantic request/response schemas (`HealthResponse`, `LoginRequest`, `LoginResponse`, `ChatRequest`, `ConfirmRequest`, `ChatResponse`, `SessionMenuResponse`).
+- `app/api/routes.py` — `GET /health`, `POST /auth/login`, `GET /session/{session_id}`, `POST /chat` (masks full card numbers & CVVs before LLM/logs/checkpointer, aur pending confirmation hone par normal chat ko block karta hai), `POST /chat/confirm` (approve/cancel with session ownership check).
+- `app/api/main.py` — FastAPI app factory with lifespan DB init/seed + global exception handlers (`401`, `404`, `422`, `503`, no stack traces).
+- `tests/test_api.py` — 4 integration tests with `TestClient` + `FakeApiLLM`.
 
-## Step 7 — Documentation *(Pending)*
+**Verified:** `31 passed` (Step 1 to Step 6)
+
+## Step 7 — Test Coverage Review & Gap-Fill *(Done)*
+**Files updated:**
+- `tests/test_services.py` — Added `test_request_payment_fails_when_no_payment_method_exists` (missing payment method).
+- `tests/test_api.py` — Added `test_api_payment_cancel_and_duplicate_confirm_rejected` aur `test_api_invalid_amount_and_llm_failure_return_clean_responses`.
+
+**Verified:** `35 passed` (offline, fake LLM)
+
+## Step 8 — Documentation (`README.md`) *(Done)*
+**Files created:**
+- `README.md` — Project overview, Windows setup, `.env` variables, synthetic demo login accounts, API docs with request/response examples, Mermaid architecture & two-step confirmation sequence diagrams, 35-case test table, design decisions, limitations, and future scope.
+
+## Step 9 — Optional Demo UI (`streamlit_app.py`) *(Pending)*
 - `README.md` with setup instructions, API docs, demo credentials, and Mermaid architecture + workflow diagrams.
 
 ## Step 8 — Optional Demo UI *(Pending)*

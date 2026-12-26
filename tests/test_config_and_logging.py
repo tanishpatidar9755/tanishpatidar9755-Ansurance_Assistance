@@ -18,6 +18,12 @@ def test_settings_defaults() -> None:
     assert settings.llm_api_key == ""
 
 
+def test_settings_groq_key_fallback() -> None:
+    """resolved_llm_api_key should fall back to groq_api_key when llm_api_key is unset."""
+    settings = Settings(_env_file=None, groq_api_key="dummy-groq-key")
+    assert settings.resolved_llm_api_key == "dummy-groq-key"
+
+
 def test_settings_rejects_non_positive_timeout() -> None:
     """LLM timeout must be greater than zero."""
     with pytest.raises(ValidationError):

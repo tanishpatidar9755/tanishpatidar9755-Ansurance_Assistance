@@ -297,3 +297,21 @@ def cancel_pending_confirmation(
         if conf is None or conf["session_id"] != session_id or conf["status"] != "pending":
             return False
         return repo.mark_confirmation_status(conn, confirmation_id, customer_id, "cancelled")
+
+
+def get_pending_confirmation_for_session(
+    db_path: str, customer_id: str, session_id: str, confirmation_id: str
+) -> PendingConfirmationDTO:
+    """Verify a pending confirmation belongs to the given customer and session."""
+    with db_session(db_path) as conn:
+        conf = repo.get_pending_confirmation(conn, confirmation_id, customer_id)
+        if conf is None or conf["session_id"] != session_id or conf["status"] != "pending":
+            raise NotFoundError("Pending confirmation not found for this session.")
+        return PendingConfirmationDTO(
+            confirmation_id=conf["confirmation_id"],
+            action_type=conf["action_type"],
+            status=conf["status"],
+            expires_in_minutes=DEFAULT_CONFIRMATION_TTL_MINUTES,
+            summary=f"{conf['action_type']} ({conf['confirmation_id']})",
+            payload=conf["payload"],
+        )

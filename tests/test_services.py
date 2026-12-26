@@ -211,3 +211,16 @@ def test_autopay_requires_confirmation_and_is_idempotent(seeded_db: str) -> None
         billing_service.confirm_autopay_enrollment(
             seeded_db, "CUST-1001", session_id, staged.confirmation_id
         )
+
+
+def test_request_payment_fails_when_no_payment_method_exists(seeded_db: str) -> None:
+    """Requesting a payment without any saved payment method must raise ValidationError."""
+    session_id = _login_alice(seeded_db)
+    with db_session(seeded_db) as conn:
+        conn.execute("DELETE FROM payments WHERE customer_id = 'CUST-1001'")
+        conn.execute("DELETE FROM payment_methods WHERE customer_id = 'CUST-1001'")
+
+    with pytest.raises(ValidationError, match="No payment method on file"):
+        billing_service.request_payment_confirmation(
+            seeded_db, "CUST-1001", session_id, PaymentRequestInput(policy_id="POL-1001", amount=50.0)
+        )

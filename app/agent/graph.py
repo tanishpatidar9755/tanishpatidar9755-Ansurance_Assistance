@@ -48,7 +48,7 @@ def build_llm(settings: Settings | None = None) -> ChatOpenAI:
     cfg = settings or get_settings()
     kwargs: dict[str, Any] = {
         "model": cfg.llm_model,
-        "api_key": cfg.llm_api_key or "missing-key",
+        "api_key": cfg.resolved_llm_api_key or "missing-key",
         "timeout": cfg.llm_timeout_seconds,
         "max_retries": 1,
     }
@@ -235,6 +235,17 @@ class BillingAgentRunner:
             config=self._config(session_id, customer_id, db_path),
         )
         return self._format_result(result)
+
+    def get_pending_interrupt(
+        self, session_id: str, customer_id: str, db_path: str | None = None
+    ) -> dict[str, Any] | None:
+        """Return the active interrupt payload for this session if one is pending."""
+        snapshot = self.graph.get_state(self._config(session_id, customer_id, db_path))
+        for task in getattr(snapshot, "tasks", ()) or ():
+            interrupts = getattr(task, "interrupts", ()) or ()
+            if interrupts:
+                return dict(interrupts[0].value)
+        return None
 
     def resume_confirmation(
         self, session_id: str, customer_id: str, approved: bool, db_path: str | None = None
