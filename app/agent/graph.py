@@ -1,0 +1,265 @@
+"""LangGraph workflow with agent node, ToolNode, and interrupt-based confirmation node."""
+
+import json
+from typing import Any, Protocol
+
+from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
+from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.prebuilt import ToolNode
+from langgraph.types import Command, interrupt
+
+from app.agent.state import AgentState
+from app.config import Settings, get_settings
+from app.logging_config import get_logger
+from app.services import billing_service, session_service
+from app.services.exceptions import BillingServiceError
+from app.tools import ALL_BILLING_TOOLS
+
+logger = get_logger(__name__)
+
+SYSTEM_PROMPT = """You are a helpful, concise Insurance Billing Assistant.
+You help customers with:
+- Checking their policy balance and due dates (`check_balance`)
+- Viewing payment history (`get_payment_history`)
+- Listing, adding, or updating masked payment methods (`list_payment_methods`, `add_payment_method`, `update_payment_method`)
+- Requesting a premium payment (`request_payment`) or AutoPay enrollment (`request_autopay`)
+- Showing remaining wrap-up menu options (`get_wrapup_menu`)
+
+Strict rules:
+1. Never ask for or accept full card numbers, CVVs, or bank account numbers; only ask for brand, last 4 digits, expiry month/year, and label.
+2. If a user query is ambiguous (e.g., missing payment amount, unclear which field to update, or vague intent), ask a clear, short clarifying question before calling a tool.
+3. You cannot confirm or execute payments or AutoPay yourself; you can only stage a request with `request_payment` or `request_autopay`.
+4. After completing a request (other than checking balance), check `get_wrapup_menu` or mention only the remaining uncompleted options (Check Balance is always available).
+5. Never invent balances, dates, or confirmation IDs—always rely on tool outputs."""
+
+
+class SupportsBindTools(Protocol):
+    """Minimal protocol for real or fake chat models used by the agent."""
+
+    def bind_tools(self, tools: list[Any]) -> Any: ...
+
+
+def build_llm(settings: Settings | None = None) -> ChatOpenAI:
+    """Create the configured OpenAI-compatible LLM (e.g., Groq) with timeout."""
+    cfg = settings or get_settings()
+    kwargs: dict[str, Any] = {
+        "model": cfg.llm_model,
+        "api_key": cfg.llm_api_key or "missing-key",
+        "timeout": cfg.llm_timeout_seconds,
+        "max_retries": 1,
+    }
+    if cfg.llm_base_url:
+        kwargs["base_url"] = cfg.llm_base_url
+    return ChatOpenAI(**kwargs)
+
+
+def _extract_pending_from_recent_tools(messages: list[AnyMessage]) -> dict[str, Any] | None:
+    """Pure helper: inspect trailing ToolMessages for a staged payment/AutoPay confirmation."""
+    for msg in reversed(messages):
+        if not isinstance(msg, ToolMessage):
+            break
+        if msg.name not in {"request_payment", "request_autopay"}:
+            continue
+        try:
+            parsed = json.loads(str(msg.content))
+        except json.JSONDecodeError:
+            continue
+        if parsed.get("ok") and isinstance(parsed.get("data"), dict):
+            data = parsed["data"]
+            if data.get("status") == "pending" and data.get("confirmation_id"):
+                return data
+    return None
+
+
+def build_billing_graph(
+    llm: SupportsBindTools | None = None,
+    checkpointer: BaseCheckpointSaver | None = None,
+) -> Any:
+    """Build and compile the LangGraph StateGraph for the billing assistant."""
+    model = llm or build_llm()
+    llm_with_tools = model.bind_tools(ALL_BILLING_TOOLS)
+    tool_node = ToolNode(ALL_BILLING_TOOLS)
+    saver = checkpointer or MemorySaver()
+
+    def agent_node(state: AgentState) -> dict[str, list[AnyMessage]]:
+        prompt_messages: list[AnyMessage] = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
+        try:
+            response = llm_with_tools.invoke(prompt_messages)
+            return {"messages": [response]}
+        except Exception as exc:
+            logger.error("LLM invocation failed (%s)", type(exc).__name__)
+            fallback = AIMessage(
+                content=(
+                    "I'm sorry, I'm having trouble reaching the assistant service right now. "
+                    "Please try again in a moment."
+                )
+            )
+            return {"messages": [fallback]}
+
+    def route_after_agent(state: AgentState) -> str:
+        last_msg = state["messages"][-1]
+        if isinstance(last_msg, AIMessage) and getattr(last_msg, "tool_calls", None):
+            return "tools"
+        return END
+
+    def route_after_tools(state: AgentState) -> str:
+        if _extract_pending_from_recent_tools(state["messages"]) is not None:
+            return "confirmation"
+        return "agent"
+
+    def confirmation_node(state: AgentState, config: RunnableConfig) -> dict[str, list[AnyMessage]]:
+        # Pure read before interrupt() — zero side effects because this node re-runs on resume.
+        pending = _extract_pending_from_recent_tools(state["messages"])
+        if pending is None:
+            return {"messages": [AIMessage(content="No pending confirmation found.")]}
+
+        confirmation_id = str(pending["confirmation_id"])
+        action_type = str(pending["action_type"])
+        summary = str(pending.get("summary", "Please confirm this action."))
+
+        decision = interrupt(
+            {
+                "confirmation_id": confirmation_id,
+                "action_type": action_type,
+                "summary": summary,
+                "prompt": f"{summary}. Please confirm (yes) or cancel (no).",
+            }
+        )
+
+        # Normalize resume payload (bool, str, or dict)
+        approved = False
+        if isinstance(decision, bool):
+            approved = decision
+        elif isinstance(decision, dict):
+            approved = bool(decision.get("approved", False))
+        elif isinstance(decision, str):
+            approved = decision.strip().lower() in {"yes", "y", "confirm", "approved", "true"}
+
+        configurable = config.get("configurable") or {}
+        customer_id = str(configurable.get("customer_id", ""))
+        session_id = str(configurable.get("session_id", ""))
+        db_path = str(configurable.get("db_path") or get_settings().database_path)
+
+        if not approved:
+            try:
+                billing_service.cancel_pending_confirmation(
+                    db_path, customer_id, session_id, confirmation_id
+                )
+            except Exception as exc:
+                logger.error("Failed to cancel confirmation %s: %s", confirmation_id, type(exc).__name__)
+            return {
+                "messages": [
+                    AIMessage(
+                        content=f"Cancelled: {summary}. No changes were made."
+                    )
+                ]
+            }
+
+        try:
+            if action_type == "make_payment":
+                receipt = billing_service.confirm_and_make_payment(
+                    db_path, customer_id, session_id, confirmation_id
+                )
+                menu = session_service.get_wrapup_menu(db_path, session_id)
+                reply = (
+                    f"Payment confirmed! Payment ID: {receipt.payment_id}, "
+                    f"Amount: ${receipt.amount:.2f}, Remaining balance: ${receipt.remaining_balance:.2f}. "
+                    f"Remaining options: {', '.join(menu.available_modules)}."
+                )
+            elif action_type == "enroll_autopay":
+                enrollment = billing_service.confirm_autopay_enrollment(
+                    db_path, customer_id, session_id, confirmation_id
+                )
+                menu = session_service.get_wrapup_menu(db_path, session_id)
+                reply = (
+                    f"AutoPay activated! Enrollment ID: {enrollment.autopay_id}, "
+                    f"Policy: {enrollment.policy_id}, Day of month: {enrollment.day_of_month}. "
+                    f"Remaining options: {', '.join(menu.available_modules)}."
+                )
+            else:
+                reply = "Unsupported confirmation action."
+        except BillingServiceError as exc:
+            logger.warning("Confirmation execution rejected (%s): %s", confirmation_id, exc)
+            reply = f"Could not complete action: {exc}"
+        except Exception as exc:
+            logger.error("Confirmation execution system error (%s): %s", confirmation_id, type(exc).__name__)
+            reply = "I'm sorry, a system error occurred while processing your confirmation. Please try again."
+
+        return {"messages": [AIMessage(content=reply)]}
+
+    graph = StateGraph(AgentState)
+    graph.add_node("agent", agent_node)
+    graph.add_node("tools", tool_node)
+    graph.add_node("confirmation", confirmation_node)
+
+    graph.add_edge(START, "agent")
+    graph.add_conditional_edges("agent", route_after_agent, {"tools": "tools", END: END})
+    graph.add_conditional_edges(
+        "tools", route_after_tools, {"confirmation": "confirmation", "agent": "agent"}
+    )
+    graph.add_edge("confirmation", END)
+
+    return graph.compile(checkpointer=saver)
+
+
+class BillingAgentRunner:
+    """Thin convenience wrapper for running chat turns and confirmation resumes by session_id."""
+
+    def __init__(
+        self,
+        llm: SupportsBindTools | None = None,
+        checkpointer: BaseCheckpointSaver | None = None,
+    ) -> None:
+        self.graph = build_billing_graph(llm=llm, checkpointer=checkpointer)
+
+    def _config(self, session_id: str, customer_id: str, db_path: str | None = None) -> dict[str, Any]:
+        return {
+            "configurable": {
+                "thread_id": session_id,
+                "session_id": session_id,
+                "customer_id": customer_id,
+                "db_path": db_path or get_settings().database_path,
+            }
+        }
+
+    def chat(
+        self, session_id: str, customer_id: str, message: str, db_path: str | None = None
+    ) -> dict[str, Any]:
+        """Send a user message and return either a reply or a pending interrupt payload."""
+        result = self.graph.invoke(
+            {"messages": [("user", message)]},
+            config=self._config(session_id, customer_id, db_path),
+        )
+        return self._format_result(result)
+
+    def resume_confirmation(
+        self, session_id: str, customer_id: str, approved: bool, db_path: str | None = None
+    ) -> dict[str, Any]:
+        """Resume an interrupted payment/AutoPay confirmation with explicit user approval."""
+        result = self.graph.invoke(
+            Command(resume={"approved": approved}),
+            config=self._config(session_id, customer_id, db_path),
+        )
+        return self._format_result(result)
+
+    @staticmethod
+    def _format_result(result: dict[str, Any]) -> dict[str, Any]:
+        interrupts = result.get("__interrupt__")
+        if interrupts:
+            payload = interrupts[0].value
+            return {
+                "status": "confirmation_required",
+                "reply": payload.get("prompt", "Please confirm or cancel."),
+                "confirmation": payload,
+            }
+        messages = result.get("messages", [])
+        reply_text = str(messages[-1].content) if messages else ""
+        return {
+            "status": "ok",
+            "reply": reply_text,
+            "confirmation": None,
+        }

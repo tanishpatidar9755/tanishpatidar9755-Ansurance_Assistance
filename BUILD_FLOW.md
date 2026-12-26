@@ -66,10 +66,15 @@ Dependencies sirf neeche ki taraf flow karti hain:
 
 **Verified:** `21 passed` (Step 1 + Step 2 + Step 3 + Step 4)
 
-## Step 5 — `agent` Layer & Tests *(Pending)*
-- LangGraph `StateGraph` with `interrupt` for explicit user confirmation on Payment & AutoPay.
-- LLM timeout + friendly fallback for LLM/database failures.
-- Offline tests using fake/mocked LLM.
+## Step 5 — `agent` Layer & Tests *(Done)*
+**Files created:**
+- `app/agent/__init__.py`
+- `app/agent/state.py` — Typed `AgentState` (`messages` with `add_messages` reducer).
+- `app/agent/graph.py` — LangGraph `StateGraph` (`agent` node, `ToolNode`, aur `confirmation` node) + `MemorySaver` checkpointer keyed by `thread_id=session_id`. Payment aur AutoPay ke liye `interrupt()` use hota hai (node mein `interrupt()` se pehle zero side-effects); execution sirf separate user resume (`Command(resume=...)`) par hota hai. LLM timeout + friendly fallback aur `FakeToolCallingLLM` support included.
+- `scripts/chat_cli.py` — Terminal CLI demo login + interactive chat + confirmation prompt ke saath.
+- `tests/test_agent.py` — 6 offline tests (balance tool flow, ambiguous query clarification, payment interrupt+confirm+wrap-up menu, payment cancel, AutoPay interrupt+confirm, LLM timeout fallback).
+
+**Verified:** `27 passed` (Step 1 + Step 2 + Step 3 + Step 4 + Step 5)
 
 ## Step 6 — `api` Layer & Tests *(Pending)*
 - FastAPI routes (`/health`, `/auth/login`, `/chat`, `/chat/confirm`, `/session/{session_id}`).
