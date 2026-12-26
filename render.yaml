@@ -1,11 +1,12 @@
+
 services:
   - type: web
-    name: insurance-billing-assistant-api
-    runtime: python
+    name: insurance-billing-assistant
+    runtime: docker
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.api.main:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /health
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /
     envVars:
       - key: GROQ_API_KEY
         sync: false
@@ -15,3 +16,5 @@ services:
         value: openai/gpt-oss-20b
       - key: LLM_TIMEOUT_SECONDS
         value: "15.0"
+      - key: API_BASE_URL
+        value: http://127.0.0.1:8080

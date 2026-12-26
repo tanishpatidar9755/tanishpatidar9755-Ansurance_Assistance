@@ -12,6 +12,6 @@ COPY streamlit_app.py start.sh ./
 RUN chmod +x start.sh
 
 ENV API_BASE_URL="http://127.0.0.1:8080"
-EXPOSE 7860
+EXPOSE 10000
 
 CMD ["./start.sh"]
