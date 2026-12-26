@@ -1,12 +1,10 @@
-
 services:
   - type: web
     name: insurance-billing-assistant
-    runtime: docker
+    runtime: python
     plan: free
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
-    healthCheckPath: /
+    buildCommand: pip install -r requirements.txt
+    startCommand: bash -c 'uvicorn app.api.main:app --host 127.0.0.1 --port 8080 & exec streamlit run streamlit_app.py --server.address 0.0.0.0 --server.port $PORT --server.headless true'
     envVars:
       - key: GROQ_API_KEY
         sync: false
@@ -14,7 +12,5 @@ services:
         value: https://api.groq.com/openai/v1
       - key: LLM_MODEL
         value: openai/gpt-oss-20b
-      - key: LLM_TIMEOUT_SECONDS
-        value: "15.0"
       - key: API_BASE_URL
         value: http://127.0.0.1:8080
