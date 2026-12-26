@@ -1,3 +1,12 @@
+---
+title: Insurance Billing Assistant
+emoji: 🛡️
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 7860
+---
+
 # Agentic AI Insurance Billing Assistant
 
 An AI-powered conversational assistant built with **FastAPI**, **LangGraph**, **Pydantic**, and **SQLite** that lets customers manage insurance premium billing operations using natural language—while enforcing strict session isolation, input redaction, and two-step payment/AutoPay confirmation in code.
