@@ -105,10 +105,12 @@ def get_connection(db_path: str) -> sqlite3.Connection:
 
 
 @contextmanager
-def db_session(db_path: str) -> Iterator[sqlite3.Connection]:
+def db_session(db_path: str, immediate: bool = False) -> Iterator[sqlite3.Connection]:
     """Context manager that commits on success and rolls back on error."""
     conn = get_connection(db_path)
     try:
+        if immediate:
+            conn.execute("BEGIN IMMEDIATE;")
         yield conn
         conn.commit()
     except Exception:

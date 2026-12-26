@@ -258,7 +258,7 @@ def get_pending_confirmation(
 def mark_confirmation_status(
     conn: sqlite3.Connection, confirmation_id: str, customer_id: str, status: str
 ) -> bool:
-    """Update confirmation status ('confirmed' or 'cancelled')."""
+    """Update confirmation status ('confirmed', 'cancelled', or 'expired')."""
     confirmed_at = _utc_now_iso() if status == "confirmed" else None
     cursor = conn.execute(
         """
@@ -269,6 +269,29 @@ def mark_confirmation_status(
         (status, confirmed_at, confirmation_id, customer_id),
     )
     return cursor.rowcount > 0
+
+
+def claim_pending_confirmation(
+    conn: sqlite3.Connection,
+    confirmation_id: str,
+    customer_id: str,
+    session_id: str,
+    action_type: str,
+) -> bool:
+    """Atomically claim a pending confirmation for the exact customer, session, and action."""
+    cursor = conn.execute(
+        """
+        UPDATE pending_confirmations
+        SET status = 'confirmed', confirmed_at = ?
+        WHERE confirmation_id = ?
+          AND customer_id = ?
+          AND session_id = ?
+          AND action_type = ?
+          AND status = 'pending'
+        """,
+        (_utc_now_iso(), confirmation_id, customer_id, session_id, action_type),
+    )
+    return cursor.rowcount == 1
 
 
 # --- Payments ---
