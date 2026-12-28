@@ -45,7 +45,7 @@ def test_agent_check_balance_tool_flow(agent_db: tuple[str, str, str]) -> None:
     def handler(messages: list[BaseMessage]) -> AIMessage:
         if isinstance(messages[-1], ToolMessage):
             data = json.loads(str(messages[-1].content))["data"][0]
-            return AIMessage(content=f"Your balance is ${data['outstanding_balance']:.2f} due {data['due_date']}.")
+            return AIMessage(content=f"Your balance is ₹{data['outstanding_balance']:.2f} due {data['due_date']}.")
         return AIMessage(
             content="",
             tool_calls=[{"id": "call_1", "name": "check_balance", "args": {}}],
@@ -89,7 +89,7 @@ def test_payment_interrupt_and_resume_confirm_and_wrapup_menu(agent_db: tuple[st
         )
 
     runner = BillingAgentRunner(llm=FakeToolCallingLLM(handler))
-    paused = runner.chat(session_id, customer_id, "Pay $100 on POL-1001", db_path=db_file)
+    paused = runner.chat(session_id, customer_id, "Pay ₹100 on POL-1001", db_path=db_file)
 
     assert paused["status"] == "confirmation_required"
     assert paused["confirmation"]["action_type"] == "make_payment"
@@ -141,7 +141,7 @@ def test_payment_interrupt_cancel_leaves_balance_unchanged(agent_db: tuple[str, 
         )
 
     runner = BillingAgentRunner(llm=FakeToolCallingLLM(handler))
-    paused = runner.chat(session_id, customer_id, "Pay $50", db_path=db_file)
+    paused = runner.chat(session_id, customer_id, "Pay ₹50", db_path=db_file)
     assert paused["status"] == "confirmation_required"
 
     cancelled = runner.resume_confirmation(session_id, customer_id, approved=False, db_path=db_file)

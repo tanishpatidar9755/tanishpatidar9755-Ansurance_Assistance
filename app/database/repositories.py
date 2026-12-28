@@ -1,15 +1,17 @@
 """SQLite repository functions for billing, payment methods, confirmations, and sessions."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
 from typing import Any
 import uuid
 
+IST = timezone(timedelta(hours=5, minutes=30))
+
 
 def _utc_now_iso() -> str:
-    """Return current UTC timestamp in ISO-8601 format."""
-    return datetime.now(timezone.utc).isoformat()
+    """Return current Indian Standard Time (IST +05:30) timestamp in ISO-8601 format."""
+    return datetime.now(IST).isoformat()
 
 
 def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:

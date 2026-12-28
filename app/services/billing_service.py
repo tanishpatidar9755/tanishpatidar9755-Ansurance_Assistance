@@ -26,6 +26,7 @@ from app.services.exceptions import (
 logger = get_logger(__name__)
 
 DEFAULT_CONFIRMATION_TTL_MINUTES: Final[int] = 5
+IST: Final[timezone] = timezone(timedelta(hours=5, minutes=30))
 
 
 def _resolve_payment_method_id(conn, customer_id: str, requested_method_id: str | None) -> str:
@@ -45,8 +46,8 @@ def _resolve_payment_method_id(conn, customer_id: str, requested_method_id: str 
 def _is_expired(created_at_iso: str, ttl_minutes: int) -> bool:
     created_at = datetime.fromisoformat(created_at_iso)
     if created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc) - created_at > timedelta(minutes=ttl_minutes)
+        created_at = created_at.replace(tzinfo=IST)
+    return datetime.now(IST) - created_at > timedelta(minutes=ttl_minutes)
 
 
 def check_balance(db_path: str, customer_id: str, session_id: str) -> list[PolicyBalanceDTO]:
@@ -105,7 +106,7 @@ def request_payment_confirmation(
         )
 
     summary = (
-        f"Pay ${data.amount:.2f} for policy {data.policy_id} "
+        f"Pay ₹{data.amount:.2f} for policy {data.policy_id} "
         f"using {method['brand']} ending in {method['last4']}"
     )
     logger.info("Staged payment confirmation %s for customer %s", conf["confirmation_id"], customer_id)

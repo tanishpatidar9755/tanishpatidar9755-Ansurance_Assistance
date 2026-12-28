@@ -133,7 +133,8 @@ def test_payment_confirmation_expires_after_ttl(seeded_db: str) -> None:
         seeded_db, "CUST-1001", session_id, PaymentRequestInput(policy_id="POL-1001", amount=50.0)
     )
 
-    expired_ts = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    ist = timezone(timedelta(hours=5, minutes=30))
+    expired_ts = (datetime.now(ist) - timedelta(minutes=10)).isoformat()
     with db_session(seeded_db) as conn:
         conn.execute(
             "UPDATE pending_confirmations SET created_at = ? WHERE confirmation_id = ?",

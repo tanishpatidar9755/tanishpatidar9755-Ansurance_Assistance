@@ -15,8 +15,8 @@ def seed_synthetic_data(db_path: str) -> None:
             VALUES (?, ?, ?, ?, ?)
             """,
             [
-                ("CUST-1001", "Alice Sharma", "alice@example.com", "POL-1001", "2026-01-01T00:00:00+00:00"),
-                ("CUST-1002", "Bob Verma", "bob@example.com", "POL-1002", "2026-01-02T00:00:00+00:00"),
+                ("CUST-1001", "Alice Sharma", "alice@example.com", "POL-1001", "2026-01-01T00:00:00+05:30"),
+                ("CUST-1002", "Bob Verma", "bob@example.com", "POL-1002", "2026-01-02T00:00:00+05:30"),
             ],
         )
 
@@ -51,7 +51,7 @@ def seed_synthetic_data(db_path: str) -> None:
                     "tok_demo_visa_4242",
                     "Personal Visa",
                     1,
-                    "2026-01-05T00:00:00+00:00",
+                    "2026-01-05T00:00:00+05:30",
                 ),
                 (
                     "PM-1002",
@@ -63,7 +63,7 @@ def seed_synthetic_data(db_path: str) -> None:
                     "tok_demo_mc_5555",
                     "Primary Mastercard",
                     1,
-                    "2026-01-06T00:00:00+00:00",
+                    "2026-01-06T00:00:00+05:30",
                 ),
             ],
         )
@@ -84,7 +84,7 @@ def seed_synthetic_data(db_path: str) -> None:
                     250.00,
                     "completed",
                     "SEED-KEY-001",
-                    "2026-11-15T10:00:00+00:00",
+                    "2026-11-15T10:00:00+05:30",
                 ),
             ],
         )

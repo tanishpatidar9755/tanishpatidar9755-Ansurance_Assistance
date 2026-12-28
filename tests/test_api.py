@@ -182,7 +182,7 @@ def test_api_payment_cancel_and_duplicate_confirm_rejected(
         json={"session_id": alice_session, "confirmation_id": conf2, "decision": "approve"},
     )
     assert ok_resp.status_code == 200
-    assert "Remaining balance: $150.00" in ok_resp.json()["reply"]
+    assert "Remaining balance: ₹150.00" in ok_resp.json()["reply"]
 
     dup_resp = client.post(
         "/chat/confirm",

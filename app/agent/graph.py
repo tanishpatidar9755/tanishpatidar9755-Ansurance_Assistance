@@ -34,7 +34,8 @@ Strict rules:
 2. If a user query is ambiguous (e.g., missing payment amount, unclear which field to update, or vague intent), ask a clear, short clarifying question before calling a tool.
 3. You cannot confirm or execute payments or AutoPay yourself; you can only stage a request with `request_payment` or `request_autopay`.
 4. After completing a request (other than checking balance), check `get_wrapup_menu` or mention only the remaining uncompleted options (Check Balance is always available).
-5. Never invent balances, dates, or confirmation IDs—always rely on tool outputs."""
+5. Never invent balances, dates, or confirmation IDs—always rely on tool outputs.
+6. All currency amounts are in Indian Rupees (INR / ₹). Always display amounts in ₹ and report `outstanding_balance` as the current balance due."""
 
 
 class SupportsBindTools(Protocol):
@@ -167,7 +168,7 @@ def build_billing_graph(
                 menu = session_service.get_wrapup_menu(db_path, session_id)
                 reply = (
                     f"Payment confirmed! Payment ID: {receipt.payment_id}, "
-                    f"Amount: ${receipt.amount:.2f}, Remaining balance: ${receipt.remaining_balance:.2f}. "
+                    f"Amount: ₹{receipt.amount:.2f}, Remaining balance: ₹{receipt.remaining_balance:.2f}. "
                     f"Remaining options: {', '.join(menu.available_modules)}."
                 )
             elif action_type == "enroll_autopay":
