@@ -50,20 +50,24 @@ def _is_expired(created_at_iso: str, ttl_minutes: int) -> bool:
     return datetime.now(IST) - created_at > timedelta(minutes=ttl_minutes)
 
 
-def check_balance(db_path: str, customer_id: str, session_id: str) -> list[PolicyBalanceDTO]:
+def check_balance(
+    db_path: str, customer_id: str, session_id: str, policy_type: str | None = None
+) -> list[PolicyBalanceDTO]:
     """Retrieve outstanding premium balances and due dates for the session customer."""
     with db_session(db_path) as conn:
-        policies = repo.get_policies_by_customer(conn, customer_id)
+        policies = repo.get_policies_by_customer(conn, customer_id, policy_type=policy_type)
         if not policies:
-            raise NotFoundError("No insurance policies found for this customer.")
+            raise NotFoundError("No matching insurance policies found for this customer.")
         repo.add_completed_module(conn, session_id, "check_balance")
     return [PolicyBalanceDTO(**p) for p in policies]
 
 
-def get_payment_history(db_path: str, customer_id: str, session_id: str) -> list[PaymentHistoryItemDTO]:
+def get_payment_history(
+    db_path: str, customer_id: str, session_id: str, policy_type: str | None = None
+) -> list[PaymentHistoryItemDTO]:
     """Retrieve previous payment transactions for the session customer."""
     with db_session(db_path) as conn:
-        rows = repo.list_payments_by_customer(conn, customer_id)
+        rows = repo.list_payments_by_customer(conn, customer_id, policy_type=policy_type)
         repo.add_completed_module(conn, session_id, "payment_history")
     return [PaymentHistoryItemDTO(**r) for r in rows]
 

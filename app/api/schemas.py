@@ -11,25 +11,18 @@ class HealthResponse(BaseModel):
     status: str
 
 
-class LoginRequest(BaseModel):
-    """Demo login request payload."""
-
-    email: str = Field(min_length=3)
-    policy_number: str = Field(min_length=3)
-
-
-class LoginResponse(BaseModel):
-    """Demo login response containing server-issued session_id."""
+class SessionCreateResponse(BaseModel):
+    """Login-free session creation response."""
 
     session_id: str
-    customer_name: str
-    completed_modules: list[str]
+    is_verified: bool
+    welcome_message: str
 
 
 class ChatRequest(BaseModel):
-    """Chat turn request payload."""
+    """Chat turn request payload (session_id optional; auto-created if omitted)."""
 
-    session_id: str = Field(min_length=1)
+    session_id: str | None = None
     message: str = Field(min_length=1, max_length=2000)
 
 
@@ -55,6 +48,7 @@ class TraceStep(BaseModel):
 class ChatResponse(BaseModel):
     """Unified chat / confirmation response."""
 
+    session_id: str
     status: Literal["ok", "confirmation_required"]
     reply: str
     confirmation: dict[str, Any] | None = None
@@ -62,9 +56,11 @@ class ChatResponse(BaseModel):
 
 
 class SessionMenuResponse(BaseModel):
-    """Current session wrap-up menu state."""
+    """Current session verification state and wrap-up menu."""
 
     session_id: str
-    customer_name: str
+    is_verified: bool
+    customer_name: str | None = None
+    verified_policy_type: str | None = None
     available_modules: list[str]
     completed_modules: list[str]

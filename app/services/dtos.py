@@ -1,21 +1,61 @@
 """Pydantic DTOs for service inputs and outputs."""
 
-from pydantic import BaseModel, Field
+from datetime import datetime
+import re
+from pydantic import BaseModel, Field, field_validator
 
 
-class DemoLoginInput(BaseModel):
-    """Input for synthetic demo customer login."""
+class MemberVerificationInput(BaseModel):
+    """Input for conversational member & policy verification (no login required)."""
 
-    email: str = Field(min_length=3)
-    policy_number: str = Field(min_length=3)
+    policy_type: str = Field(min_length=3)
+    member_id: str = Field(min_length=3, max_length=30)
+    dob: str = Field(min_length=8, max_length=12)
+    zip_code: str = Field(pattern=r"^\d{5,6}$")
+
+    @field_validator("policy_type")
+    @classmethod
+    def normalize_policy_type(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if cleaned in {"medical", "medical insurance"}:
+            return "medical"
+        if cleaned in {"dental", "dental insurance"}:
+            return "dental"
+        raise ValueError("Policy type must be Medical Insurance or Dental Insurance.")
+
+    @field_validator("member_id")
+    @classmethod
+    def normalize_member_id(cls, value: str) -> str:
+        return value.strip().upper()
+
+    @field_validator("dob")
+    @classmethod
+    def normalize_dob(cls, value: str) -> str:
+        raw = value.strip()
+        for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(raw, fmt).strftime("%d/%m/%Y")
+            except ValueError:
+                continue
+        raise ValueError("Date of Birth must be in DD/MM/YYYY format (e.g., 15/08/1998).")
+
+    @field_validator("zip_code")
+    @classmethod
+    def strip_zip(cls, value: str) -> str:
+        if not re.fullmatch(r"\d{5,6}", value.strip()):
+            raise ValueError("ZIP Code must be 5 or 6 digits.")
+        return value.strip()
 
 
 class SessionInfoDTO(BaseModel):
-    """Server-side session metadata."""
+    """Server-side session metadata (unverified until member verification succeeds)."""
 
     session_id: str
-    customer_id: str
-    customer_name: str
+    is_verified: bool
+    customer_id: str | None = None
+    customer_name: str | None = None
+    verified_policy_type: str | None = None
+    verified_policy_id: str | None = None
     completed_modules: list[str]
 
 
@@ -32,6 +72,7 @@ class PolicyBalanceDTO(BaseModel):
 
     policy_id: str
     policy_number: str
+    policy_type: str
     plan_name: str
     premium_amount: float
     outstanding_balance: float
@@ -39,11 +80,21 @@ class PolicyBalanceDTO(BaseModel):
     status: str
 
 
+class VerificationResultDTO(BaseModel):
+    """Result returned after successful conversational member verification."""
+
+    verified: bool
+    customer_name: str
+    policy_type: str
+    policy: PolicyBalanceDTO
+
+
 class PaymentHistoryItemDTO(BaseModel):
     """Masked payment transaction record."""
 
     payment_id: str
     policy_id: str
+    policy_type: str
     method_id: str
     method_brand: str
     method_last4: str

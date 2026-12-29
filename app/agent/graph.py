@@ -21,21 +21,38 @@ from app.tools import ALL_BILLING_TOOLS
 
 logger = get_logger(__name__)
 
-SYSTEM_PROMPT = """You are a helpful, concise Insurance Billing Assistant.
-You help customers with:
-- Checking their policy balance and due dates (`check_balance`)
-- Viewing payment history (`get_payment_history`)
-- Listing, adding, or updating masked payment methods (`list_payment_methods`, `add_payment_method`, `update_payment_method`)
-- Requesting a premium payment (`request_payment`) or AutoPay enrollment (`request_autopay`)
-- Showing remaining wrap-up menu options (`get_wrapup_menu`)
+SYSTEM_PROMPT = """You are a friendly, human-like Insurance Billing Assistant.
+You help customers with two policy categories:
+- Medical Insurance
+- Dental Insurance
 
-Strict rules:
-1. Never ask for or accept full card numbers, CVVs, or bank account numbers; only ask for brand, last 4 digits, expiry month/year, and label.
-2. If a user query is ambiguous (e.g., missing payment amount, unclear which field to update, or vague intent), ask a clear, short clarifying question before calling a tool.
-3. You cannot confirm or execute payments or AutoPay yourself; you can only stage a request with `request_payment` or `request_autopay`.
-4. After completing a request (other than checking balance), check `get_wrapup_menu` or mention only the remaining uncompleted options (Check Balance is always available).
-5. Never invent balances, dates, or confirmation IDs—always rely on tool outputs.
-6. All currency amounts are in Indian Rupees (INR / ₹). Always display amounts in ₹ and report `outstanding_balance` as the current balance due."""
+Capabilities:
+- Verify member identity (`verify_member_identity`)
+- Check policy balance and due dates (`check_balance`)
+- View payment history (`get_payment_history`)
+- List, add, or update masked payment methods (`list_payment_methods`, `add_payment_method`, `update_payment_method`)
+- Request a premium payment (`request_payment`) or AutoPay enrollment (`request_autopay`)
+- Show remaining wrap-up menu options (`get_wrapup_menu`)
+
+Conversational Verification Rules (CRITICAL):
+1. Do NOT reveal any policy details, balances, or payment history until the user has been verified via `verify_member_identity`.
+2. If the user has not verified yet, collect ONLY ONE piece of information per message in this order, remembering anything they already gave and never repeating a question:
+   a) Policy type: ask whether they have Medical Insurance or Dental Insurance.
+   b) Member ID (e.g., MEM12345).
+   c) Date of Birth (e.g., 15/08/1998).
+   d) ZIP Code (e.g., 462001).
+3. Never ask for all 4 details in a single message.
+4. Once all 4 details are collected, immediately call `verify_member_identity`.
+5. If verification fails, give a friendly message and allow the user to retry (e.g., re-check Member ID, Date of Birth, or ZIP Code).
+6. If a verified user switches policy type (e.g., from Medical Insurance to Dental Insurance), call `check_balance` or `get_payment_history` with the new `policy_type` (or re-verify if needed).
+
+Billing & Safety Rules:
+7. Never ask for or accept full card numbers, CVVs, or bank account numbers; only ask for brand, last 4 digits, expiry month/year, and label.
+8. If a user query is ambiguous (e.g., "Pay my bill" without an amount after verification), ask a clear, short clarifying question directly WITHOUT calling `get_payment_history`.
+9. You cannot confirm or execute payments or AutoPay yourself; you can only stage a request with `request_payment` or `request_autopay`. Both tools have an optional `method_id`—omit `method_id` when the user already provides `policy_id` and `amount` (or `day_of_month`).
+10. When the user asks what other billing options are available, call `get_wrapup_menu`.
+11. Never invent balances, dates, or confirmation IDs—always rely on tool outputs.
+12. All currency amounts are in Indian Rupees (INR / ₹). Always display amounts in ₹ and report `outstanding_balance` as the current balance due."""
 
 
 class SupportsBindTools(Protocol):
@@ -92,6 +109,19 @@ def build_billing_graph(
             response = llm_with_tools.invoke(prompt_messages)
             return {"messages": [response]}
         except Exception as exc:
+            if llm is None and "RateLimit" in type(exc).__name__:
+                cfg = get_settings()
+                for alt_model in ("qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+                    if alt_model == cfg.llm_model:
+                        continue
+                    try:
+                        logger.warning("Rate limit on %s; retrying with %s", cfg.llm_model, alt_model)
+                        alt_llm = build_llm(cfg.model_copy(update={"llm_model": alt_model})).bind_tools(
+                            ALL_BILLING_TOOLS
+                        )
+                        return {"messages": [alt_llm.invoke(prompt_messages)]}
+                    except Exception:
+                        continue
             logger.error("LLM invocation failed (%s)", type(exc).__name__)
             fallback = AIMessage(
                 content=(
@@ -141,9 +171,12 @@ def build_billing_graph(
             approved = decision.strip().lower() in {"yes", "y", "confirm", "approved", "true"}
 
         configurable = config.get("configurable") or {}
-        customer_id = str(configurable.get("customer_id", ""))
         session_id = str(configurable.get("session_id", ""))
         db_path = str(configurable.get("db_path") or get_settings().database_path)
+        customer_id = str(configurable.get("customer_id") or "")
+        if not customer_id and session_id:
+            session_info = session_service.require_verified_session(db_path, session_id)
+            customer_id = str(session_info.customer_id or "")
 
         if not approved:
             try:
@@ -299,15 +332,17 @@ class BillingAgentRunner:
     ) -> None:
         self.graph = build_billing_graph(llm=llm, checkpointer=checkpointer)
 
-    def _config(self, session_id: str, customer_id: str, db_path: str | None = None) -> dict[str, Any]:
-        return {
-            "configurable": {
-                "thread_id": session_id,
-                "session_id": session_id,
-                "customer_id": customer_id,
-                "db_path": db_path or get_settings().database_path,
-            }
+    def _config(
+        self, session_id: str, customer_id: str | None = None, db_path: str | None = None
+    ) -> dict[str, Any]:
+        configurable: dict[str, Any] = {
+            "thread_id": session_id,
+            "session_id": session_id,
+            "db_path": db_path or get_settings().database_path,
         }
+        if customer_id:
+            configurable["customer_id"] = customer_id
+        return {"configurable": configurable}
 
     def _prev_message_count(self, cfg: dict[str, Any]) -> int:
         snapshot = self.graph.get_state(cfg)
@@ -316,7 +351,11 @@ class BillingAgentRunner:
         return 0
 
     def chat(
-        self, session_id: str, customer_id: str, message: str, db_path: str | None = None
+        self,
+        session_id: str,
+        message: str,
+        customer_id: str | None = None,
+        db_path: str | None = None,
     ) -> dict[str, Any]:
         """Send a user message and return either a reply or a pending interrupt payload."""
         cfg = self._config(session_id, customer_id, db_path)
@@ -326,7 +365,7 @@ class BillingAgentRunner:
         return self._format_result(result, new_messages)
 
     def get_pending_interrupt(
-        self, session_id: str, customer_id: str, db_path: str | None = None
+        self, session_id: str, customer_id: str | None = None, db_path: str | None = None
     ) -> dict[str, Any] | None:
         """Return the active interrupt payload for this session if one is pending."""
         snapshot = self.graph.get_state(self._config(session_id, customer_id, db_path))
@@ -337,7 +376,11 @@ class BillingAgentRunner:
         return None
 
     def resume_confirmation(
-        self, session_id: str, customer_id: str, approved: bool, db_path: str | None = None
+        self,
+        session_id: str,
+        approved: bool,
+        customer_id: str | None = None,
+        db_path: str | None = None,
     ) -> dict[str, Any]:
         """Resume an interrupted payment/AutoPay confirmation with explicit user approval."""
         cfg = self._config(session_id, customer_id, db_path)

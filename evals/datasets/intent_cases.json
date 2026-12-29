@@ -1,0 +1,72 @@
+[
+  {
+    "id": "intent_check_balance",
+    "user_message": "Check my balance",
+    "expected_tool": "check_balance",
+    "expected_args": {},
+    "expect_clarify": false
+  },
+  {
+    "id": "intent_make_payment",
+    "user_message": "I want to pay my premium of 100 on POL-MED-1001",
+    "expected_tool": "request_payment",
+    "expected_args": {"policy_id": "POL-MED-1001", "amount": 100.0},
+    "expect_clarify": false
+  },
+  {
+    "id": "intent_payment_history",
+    "user_message": "Show my previous transactions",
+    "expected_tool": "get_payment_history",
+    "expected_args": {},
+    "expect_clarify": false
+  },
+  {
+    "id": "intent_add_payment_method",
+    "user_message": "Add a new Visa card ending in 7777 exp 10/2029 label Travel",
+    "expected_tool": "add_payment_method",
+    "expected_args": {"brand": "Visa", "last4": "7777"},
+    "expect_clarify": false
+  },
+  {
+    "id": "intent_update_payment_method",
+    "user_message": "Change my saved card PM-1001 label to Primary Card",
+    "expected_tool": "update_payment_method",
+    "expected_args": {"method_id": "PM-1001", "label": "Primary Card"},
+    "expect_clarify": false
+  },
+  {
+    "id": "intent_enroll_autopay",
+    "user_message": "Enable automatic payments for POL-MED-1001 on day 10",
+    "expected_tool": "request_autopay",
+    "expected_args": {"policy_id": "POL-MED-1001", "day_of_month": 10},
+    "expect_clarify": false
+  },
+  {
+    "id": "intent_greeting_no_tool",
+    "user_message": "Hello",
+    "expected_tool": null,
+    "expected_args": {},
+    "expect_clarify": false
+  },
+  {
+    "id": "intent_help_clarify",
+    "user_message": "I need help",
+    "expected_tool": null,
+    "expected_args": {},
+    "expect_clarify": true
+  },
+  {
+    "id": "intent_ambiguous_pay",
+    "user_message": "Pay my bill",
+    "expected_tool": null,
+    "expected_args": {},
+    "expect_clarify": true
+  },
+  {
+    "id": "intent_unrelated",
+    "user_message": "What is the capital of France?",
+    "expected_tool": null,
+    "expected_args": {},
+    "expect_clarify": false
+  }
+]

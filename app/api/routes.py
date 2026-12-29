@@ -1,4 +1,4 @@
-"""FastAPI routes with session resolution, input masking, and clean error mapping."""
+"""FastAPI routes without login: direct chat, conversational verification, and confirmation."""
 
 import re
 from typing import Final
@@ -11,14 +11,12 @@ from app.api.schemas import (
     ChatResponse,
     ConfirmRequest,
     HealthResponse,
-    LoginRequest,
-    LoginResponse,
+    SessionCreateResponse,
     SessionMenuResponse,
     TraceStep,
 )
 from app.logging_config import get_logger
 from app.services import billing_service, session_service
-from app.services.dtos import DemoLoginInput
 from app.services.exceptions import NotFoundError
 
 logger = get_logger(__name__)
@@ -36,6 +34,7 @@ def sanitize_user_message(text: str) -> str:
     masked = _CARD_RE.sub("[REDACTED_CARD]", text)
     masked = _CVV_RE.sub(r"\1\2[REDACTED]", masked)
     return masked
+    
 
 
 def _get_db_path(request: Request) -> str:
@@ -49,7 +48,6 @@ def _get_runner(request: Request) -> BillingAgentRunner:
 @router.get("/health", response_model=HealthResponse)
 def health_check(db_path: str = Depends(_get_db_path)) -> HealthResponse:
     """Verify API and database availability."""
-    session_service.get_wrapup_menu.__module__  # keep layer reference explicit
     from app.database.db import db_session
 
     with db_session(db_path) as conn:
@@ -57,27 +55,27 @@ def health_check(db_path: str = Depends(_get_db_path)) -> HealthResponse:
     return HealthResponse(status="ok")
 
 
-@router.post("/auth/login", response_model=LoginResponse)
-def auth_login(payload: LoginRequest, db_path: str = Depends(_get_db_path)) -> LoginResponse:
-    """Authenticate a synthetic demo customer and return a server-side session_id."""
-    session = session_service.login_demo_customer(
-        db_path, DemoLoginInput(email=payload.email, policy_number=payload.policy_number)
-    )
-    return LoginResponse(
+@router.post("/session", response_model=SessionCreateResponse)
+def create_session(db_path: str = Depends(_get_db_path)) -> SessionCreateResponse:
+    """Create a login-free chat session."""
+    session = session_service.create_anonymous_session(db_path)
+    return SessionCreateResponse(
         session_id=session.session_id,
-        customer_name=session.customer_name,
-        completed_modules=session.completed_modules,
+        is_verified=session.is_verified,
+        welcome_message="Hi! How can I help you today?",
     )
 
 
 @router.get("/session/{session_id}", response_model=SessionMenuResponse)
 def get_session_menu(session_id: str, db_path: str = Depends(_get_db_path)) -> SessionMenuResponse:
-    """Return session metadata and remaining wrap-up menu options."""
+    """Return session verification state and remaining wrap-up menu options."""
     info = session_service.get_session_info(db_path, session_id)
     menu = session_service.get_wrapup_menu(db_path, session_id)
     return SessionMenuResponse(
         session_id=session_id,
+        is_verified=info.is_verified,
         customer_name=info.customer_name,
+        verified_policy_type=info.verified_policy_type,
         available_modules=menu.available_modules,
         completed_modules=menu.completed_modules,
     )
@@ -89,15 +87,22 @@ def chat(
     db_path: str = Depends(_get_db_path),
     runner: BillingAgentRunner = Depends(_get_runner),
 ) -> ChatResponse:
-    """Handle a conversational turn; blocks execution while a confirmation is pending."""
-    session = session_service.get_session_info(db_path, payload.session_id)
+    """Handle a conversational turn without login; blocks execution while a confirmation is pending."""
+    if payload.session_id:
+        session = session_service.get_session_info(db_path, payload.session_id)
+    else:
+        session = session_service.create_anonymous_session(db_path)
+
     safe_message = sanitize_user_message(payload.message)
     if safe_message != payload.message:
-        logger.warning("Masked sensitive card/CVV data in /chat for session %s", payload.session_id)
+        logger.warning("Masked sensitive card/CVV data in /chat for session %s", session.session_id)
 
-    pending = runner.get_pending_interrupt(session.session_id, session.customer_id, db_path=db_path)
+    pending = runner.get_pending_interrupt(
+        session.session_id, customer_id=session.customer_id, db_path=db_path
+    )
     if pending is not None:
         return ChatResponse(
+            session_id=session.session_id,
             status="confirmation_required",
             reply=(
                 "You have a pending confirmation waiting. "
@@ -116,11 +121,11 @@ def chat(
 
     result = runner.chat(
         session_id=session.session_id,
-        customer_id=session.customer_id,
         message=safe_message,
+        customer_id=session.customer_id,
         db_path=db_path,
     )
-    return ChatResponse(**result)
+    return ChatResponse(session_id=session.session_id, **result)
 
 
 @router.post("/chat/confirm", response_model=ChatResponse)
@@ -129,8 +134,10 @@ def chat_confirm(
     db_path: str = Depends(_get_db_path),
     runner: BillingAgentRunner = Depends(_get_runner),
 ) -> ChatResponse:
-    """Explicitly approve or cancel a pending confirmation belonging to this session."""
-    session = session_service.get_session_info(db_path, payload.session_id)
+    """Explicitly approve or cancel a pending confirmation belonging to this verified session."""
+    session = session_service.require_verified_session(db_path, payload.session_id)
+    assert session.customer_id is not None
+
     billing_service.get_pending_confirmation_for_session(
         db_path=db_path,
         customer_id=session.customer_id,
@@ -138,14 +145,16 @@ def chat_confirm(
         confirmation_id=payload.confirmation_id,
     )
 
-    pending = runner.get_pending_interrupt(session.session_id, session.customer_id, db_path=db_path)
+    pending = runner.get_pending_interrupt(
+        session.session_id, customer_id=session.customer_id, db_path=db_path
+    )
     if pending is None or pending.get("confirmation_id") != payload.confirmation_id:
         raise NotFoundError("No matching active confirmation interrupt for this session.")
 
     result = runner.resume_confirmation(
         session_id=session.session_id,
-        customer_id=session.customer_id,
         approved=(payload.decision == "approve"),
+        customer_id=session.customer_id,
         db_path=db_path,
     )
-    return ChatResponse(**result)
+    return ChatResponse(session_id=session.session_id, **result)

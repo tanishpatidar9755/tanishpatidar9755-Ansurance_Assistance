@@ -21,26 +21,47 @@ def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
 
 # --- Customers & Policies ---
 
-def get_customer_by_email_and_policy(
-    conn: sqlite3.Connection, email: str, policy_number: str
-) -> dict[str, Any] | None:
-    """Look up a synthetic customer for demo login."""
-    row = conn.execute(
+def verify_customer_and_policy(
+    conn: sqlite3.Connection,
+    member_id: str,
+    dob: str,
+    zip_code: str,
+    policy_type: str,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Verify Member ID, DOB, ZIP Code, and policy_type ('medical' or 'dental')."""
+    cust_row = conn.execute(
         """
-        SELECT customer_id, name, email, policy_number, created_at
+        SELECT customer_id, name, member_id, dob, zip_code, email, created_at
         FROM customers
-        WHERE LOWER(email) = LOWER(?) AND UPPER(policy_number) = UPPER(?)
+        WHERE UPPER(member_id) = UPPER(?)
+          AND dob = ?
+          AND zip_code = ?
         """,
-        (email.strip(), policy_number.strip()),
+        (member_id.strip(), dob.strip(), zip_code.strip()),
     ).fetchone()
-    return _row_to_dict(row)
+    if cust_row is None:
+        return None
+
+    customer = dict(cust_row)
+    pol_row = conn.execute(
+        """
+        SELECT policy_id, customer_id, policy_number, policy_type, plan_name,
+               premium_amount, outstanding_balance, due_date, status
+        FROM policies
+        WHERE customer_id = ? AND LOWER(policy_type) = LOWER(?)
+        """,
+        (customer["customer_id"], policy_type.strip()),
+    ).fetchone()
+    if pol_row is None:
+        return None
+    return customer, dict(pol_row)
 
 
 def get_customer_by_id(conn: sqlite3.Connection, customer_id: str) -> dict[str, Any] | None:
     """Fetch a customer by ID."""
     row = conn.execute(
         """
-        SELECT customer_id, name, email, policy_number, created_at
+        SELECT customer_id, name, member_id, dob, zip_code, email, created_at
         FROM customers
         WHERE customer_id = ?
         """,
@@ -49,18 +70,32 @@ def get_customer_by_id(conn: sqlite3.Connection, customer_id: str) -> dict[str, 
     return _row_to_dict(row)
 
 
-def get_policies_by_customer(conn: sqlite3.Connection, customer_id: str) -> list[dict[str, Any]]:
-    """Return all policies belonging to a customer."""
-    rows = conn.execute(
-        """
-        SELECT policy_id, customer_id, policy_number, plan_name,
-               premium_amount, outstanding_balance, due_date, status
-        FROM policies
-        WHERE customer_id = ?
-        ORDER BY policy_number ASC
-        """,
-        (customer_id,),
-    ).fetchall()
+def get_policies_by_customer(
+    conn: sqlite3.Connection, customer_id: str, policy_type: str | None = None
+) -> list[dict[str, Any]]:
+    """Return all policies belonging to a customer, optionally filtered by policy_type."""
+    if policy_type:
+        rows = conn.execute(
+            """
+            SELECT policy_id, customer_id, policy_number, policy_type, plan_name,
+                   premium_amount, outstanding_balance, due_date, status
+            FROM policies
+            WHERE customer_id = ? AND LOWER(policy_type) = LOWER(?)
+            ORDER BY policy_number ASC
+            """,
+            (customer_id, policy_type.strip()),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT policy_id, customer_id, policy_number, policy_type, plan_name,
+                   premium_amount, outstanding_balance, due_date, status
+            FROM policies
+            WHERE customer_id = ?
+            ORDER BY policy_number ASC
+            """,
+            (customer_id,),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -70,7 +105,7 @@ def get_policy_by_id(
     """Fetch a single policy scoped to the given customer."""
     row = conn.execute(
         """
-        SELECT policy_id, customer_id, policy_number, plan_name,
+        SELECT policy_id, customer_id, policy_number, policy_type, plan_name,
                premium_amount, outstanding_balance, due_date, status
         FROM policies
         WHERE policy_id = ? AND customer_id = ?
@@ -298,20 +333,40 @@ def claim_pending_confirmation(
 
 # --- Payments ---
 
-def list_payments_by_customer(conn: sqlite3.Connection, customer_id: str) -> list[dict[str, Any]]:
-    """Return payment history for a customer ordered newest first."""
-    rows = conn.execute(
-        """
-        SELECT p.payment_id, p.customer_id, p.policy_id, p.method_id,
-               p.amount, p.status, p.idempotency_key, p.created_at,
-               pm.brand AS method_brand, pm.last4 AS method_last4
-        FROM payments p
-        JOIN payment_methods pm ON p.method_id = pm.method_id
-        WHERE p.customer_id = ?
-        ORDER BY p.created_at DESC
-        """,
-        (customer_id,),
-    ).fetchall()
+def list_payments_by_customer(
+    conn: sqlite3.Connection, customer_id: str, policy_type: str | None = None
+) -> list[dict[str, Any]]:
+    """Return payment history for a customer, optionally filtered by policy_type."""
+    if policy_type:
+        rows = conn.execute(
+            """
+            SELECT p.payment_id, p.customer_id, p.policy_id, p.method_id,
+                   p.amount, p.status, p.idempotency_key, p.created_at,
+                   pm.brand AS method_brand, pm.last4 AS method_last4,
+                   pol.policy_type AS policy_type
+            FROM payments p
+            JOIN payment_methods pm ON p.method_id = pm.method_id
+            JOIN policies pol ON p.policy_id = pol.policy_id
+            WHERE p.customer_id = ? AND LOWER(pol.policy_type) = LOWER(?)
+            ORDER BY p.created_at DESC
+            """,
+            (customer_id, policy_type.strip()),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT p.payment_id, p.customer_id, p.policy_id, p.method_id,
+                   p.amount, p.status, p.idempotency_key, p.created_at,
+                   pm.brand AS method_brand, pm.last4 AS method_last4,
+                   pol.policy_type AS policy_type
+            FROM payments p
+            JOIN payment_methods pm ON p.method_id = pm.method_id
+            JOIN policies pol ON p.policy_id = pol.policy_id
+            WHERE p.customer_id = ?
+            ORDER BY p.created_at DESC
+            """,
+            (customer_id,),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -423,14 +478,16 @@ def upsert_autopay_enrollment(
 
 # --- Sessions & Wrap-up Menu State ---
 
-def create_session(conn: sqlite3.Connection, customer_id: str) -> dict[str, Any]:
-    """Create a new server-side session bound to a customer_id."""
+def create_session(conn: sqlite3.Connection, customer_id: str | None = None) -> dict[str, Any]:
+    """Create a new server-side session (unverified until member verification succeeds)."""
     session_id = str(uuid.uuid4())
     created_at = _utc_now_iso()
     conn.execute(
         """
-        INSERT INTO sessions (session_id, customer_id, completed_modules_json, created_at)
-        VALUES (?, ?, '[]', ?)
+        INSERT INTO sessions (
+            session_id, customer_id, verified_policy_type, verified_policy_id,
+            completed_modules_json, created_at
+        ) VALUES (?, ?, NULL, NULL, '[]', ?)
         """,
         (session_id, customer_id, created_at),
     )
@@ -439,11 +496,31 @@ def create_session(conn: sqlite3.Connection, customer_id: str) -> dict[str, Any]
     return session
 
 
+def bind_verified_session(
+    conn: sqlite3.Connection,
+    session_id: str,
+    customer_id: str,
+    policy_type: str,
+    policy_id: str,
+) -> dict[str, Any] | None:
+    """Bind a verified customer and policy to an existing session."""
+    conn.execute(
+        """
+        UPDATE sessions
+        SET customer_id = ?, verified_policy_type = ?, verified_policy_id = ?
+        WHERE session_id = ?
+        """,
+        (customer_id, policy_type, policy_id, session_id),
+    )
+    return get_session(conn, session_id)
+
+
 def get_session(conn: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
-    """Fetch session details including completed_modules list."""
+    """Fetch session details including verification state and completed_modules."""
     row = conn.execute(
         """
-        SELECT session_id, customer_id, completed_modules_json, created_at
+        SELECT session_id, customer_id, verified_policy_type, verified_policy_id,
+               completed_modules_json, created_at
         FROM sessions
         WHERE session_id = ?
         """,

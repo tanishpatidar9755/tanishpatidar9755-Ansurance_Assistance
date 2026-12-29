@@ -1,10 +1,11 @@
-"""Tests for Step 6: FastAPI endpoints, masking, confirmation guards, and error codes."""
+"""Tests for Step 6: login-free FastAPI endpoints, conversational verification, masking, and error codes."""
 
+import json
 from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 import pytest
 
 from app.api.main import create_app
@@ -33,15 +34,53 @@ def api_client(tmp_path: Path) -> tuple[TestClient, FakeApiLLM]:
     settings = Settings(_env_file=None, database_path=db_file)
 
     def handler(messages: list[BaseMessage]) -> AIMessage:
-        last = str(messages[-1].content).lower()
-        if "pay 100" in last:
+        last = messages[-1]
+        if isinstance(last, ToolMessage):
+            parsed = json.loads(str(last.content))
+            if not parsed["ok"]:
+                return AIMessage(content=f"Error: {parsed['error']}")
+            return AIMessage(content=f"Verified! {parsed['data']}")
+        text = str(last.content).lower()
+        if "verify alice" in text:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_verify_alice",
+                        "name": "verify_member_identity",
+                        "args": {
+                            "policy_type": "Medical Insurance",
+                            "member_id": "MEM12345",
+                            "dob": "15/08/1998",
+                            "zip_code": "462001",
+                        },
+                    }
+                ],
+            )
+        if "verify bob" in text:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_verify_bob",
+                        "name": "verify_member_identity",
+                        "args": {
+                            "policy_type": "Dental Insurance",
+                            "member_id": "MEM67890",
+                            "dob": "20/03/1992",
+                            "zip_code": "110001",
+                        },
+                    }
+                ],
+            )
+        if "pay 100" in text:
             return AIMessage(
                 content="",
                 tool_calls=[
                     {
                         "id": "call_api_pay",
                         "name": "request_payment",
-                        "args": {"policy_id": "POL-1001", "amount": 100.0},
+                        "args": {"policy_id": "POL-MED-1001", "amount": 100.0},
                     }
                 ],
             )
@@ -53,23 +92,27 @@ def api_client(tmp_path: Path) -> tuple[TestClient, FakeApiLLM]:
         yield client, fake_llm
 
 
-def _login(client: TestClient, email: str = "alice@example.com", policy: str = "POL-1001") -> str:
-    resp = client.post("/auth/login", json={"email": email, "policy_number": policy})
-    assert resp.status_code == 200
-    return resp.json()["session_id"]
+def _create_and_verify(client: TestClient, who: str = "alice") -> str:
+    sess = client.post("/session")
+    assert sess.status_code == 200
+    assert sess.json()["is_verified"] is False
+    session_id = sess.json()["session_id"]
+
+    verify_resp = client.post("/chat", json={"session_id": session_id, "message": f"verify {who}"})
+    assert verify_resp.status_code == 200
+    assert "Verified!" in verify_resp.json()["reply"]
+    return session_id
 
 
-def test_health_and_auth_login_status_codes(api_client: tuple[TestClient, FakeApiLLM]) -> None:
-    """Health returns 200; valid login returns 200; invalid login returns 401."""
+def test_health_no_login_and_auto_session_chat(api_client: tuple[TestClient, FakeApiLLM]) -> None:
+    """Health returns 200, /auth/login is removed (404), and /chat works without login."""
     client, _ = api_client
     assert client.get("/health").status_code == 200
+    assert client.post("/auth/login", json={}).status_code == 404
 
-    bad_login = client.post("/auth/login", json={"email": "alice@example.com", "policy_number": "BAD"})
-    assert bad_login.status_code == 401
-    assert "Traceback" not in bad_login.text
-
-    session_id = _login(client)
-    assert len(session_id) > 10
+    direct_chat = client.post("/chat", json={"message": "Hi"})
+    assert direct_chat.status_code == 200
+    assert direct_chat.json()["session_id"]
 
 
 def test_chat_masks_card_and_cvv_before_llm_and_checkpointer(
@@ -77,7 +120,7 @@ def test_chat_masks_card_and_cvv_before_llm_and_checkpointer(
 ) -> None:
     """Full card numbers and CVV must be masked in the API layer before reaching LLM or checkpointer."""
     client, fake_llm = api_client
-    session_id = _login(client)
+    session_id = _create_and_verify(client, "alice")
 
     resp = client.post(
         "/chat",
@@ -99,36 +142,31 @@ def test_pending_confirmation_blocks_normal_chat_and_requires_matching_session(
 ) -> None:
     """Normal /chat must not execute a pending confirmation; /chat/confirm enforces session ownership."""
     client, _ = api_client
-    alice_session = _login(client, "alice@example.com", "POL-1001")
-    bob_session = _login(client, "bob@example.com", "POL-1002")
+    alice_session = _create_and_verify(client, "alice")
+    bob_session = _create_and_verify(client, "bob")
 
-    # Stage payment -> hits interrupt
     chat_resp = client.post("/chat", json={"session_id": alice_session, "message": "Pay 100"})
     assert chat_resp.status_code == 200
     body = chat_resp.json()
     assert body["status"] == "confirmation_required"
     conf_id = body["confirmation"]["confirmation_id"]
 
-    # Normal /chat while pending must NOT execute it
     blocked = client.post("/chat", json={"session_id": alice_session, "message": "yes confirm"})
     assert blocked.status_code == 200
     assert blocked.json()["status"] == "confirmation_required"
 
-    # Bob cannot confirm Alice's confirmation
     bob_try = client.post(
         "/chat/confirm",
         json={"session_id": bob_session, "confirmation_id": conf_id, "decision": "approve"},
     )
     assert bob_try.status_code == 404
 
-    # Invalid decision returns 422
     bad_decision = client.post(
         "/chat/confirm",
         json={"session_id": alice_session, "confirmation_id": conf_id, "decision": "maybe"},
     )
     assert bad_decision.status_code == 422
 
-    # Alice confirms -> executes payment
     ok = client.post(
         "/chat/confirm",
         json={"session_id": alice_session, "confirmation_id": conf_id, "decision": "approve"},
@@ -162,9 +200,8 @@ def test_api_payment_cancel_and_duplicate_confirm_rejected(
 ) -> None:
     """Cancelling via /chat/confirm leaves balance intact; duplicate confirm is rejected."""
     client, _ = api_client
-    alice_session = _login(client, "alice@example.com", "POL-1001")
+    alice_session = _create_and_verify(client, "alice")
 
-    # 1. Stage payment and cancel it
     r1 = client.post("/chat", json={"session_id": alice_session, "message": "Pay 100"})
     conf1 = r1.json()["confirmation"]["confirmation_id"]
     cancel_resp = client.post(
@@ -174,7 +211,6 @@ def test_api_payment_cancel_and_duplicate_confirm_rejected(
     assert cancel_resp.status_code == 200
     assert "Cancelled" in cancel_resp.json()["reply"]
 
-    # 2. Stage another payment, approve it, then try duplicate confirm
     r2 = client.post("/chat", json={"session_id": alice_session, "message": "Pay 100"})
     conf2 = r2.json()["confirmation"]["confirmation_id"]
     ok_resp = client.post(
@@ -193,16 +229,32 @@ def test_api_payment_cancel_and_duplicate_confirm_rejected(
 
 def test_api_invalid_amount_and_llm_failure_return_clean_responses(tmp_path: Path) -> None:
     """Invalid payment amount via tool call and LLM failure return clean responses without crashing."""
-    from langchain_core.messages import ToolMessage
-
     db_file = str(tmp_path / "api_neg.db")
     settings = Settings(_env_file=None, database_path=db_file)
 
     def handler(messages: list[BaseMessage]) -> AIMessage:
         last = messages[-1]
         if isinstance(last, ToolMessage):
+            if last.name == "verify_member_identity":
+                return AIMessage(content="Verified!")
             return AIMessage(content=f"Payment could not be staged: {last.content}")
         text = str(last.content).lower()
+        if "verify alice" in text:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_v",
+                        "name": "verify_member_identity",
+                        "args": {
+                            "policy_type": "Medical Insurance",
+                            "member_id": "MEM12345",
+                            "dob": "15/08/1998",
+                            "zip_code": "462001",
+                        },
+                    }
+                ],
+            )
         if "crash" in text:
             raise RuntimeError("Simulated LLM outage")
         return AIMessage(
@@ -211,14 +263,14 @@ def test_api_invalid_amount_and_llm_failure_return_clean_responses(tmp_path: Pat
                 {
                     "id": "call_bad_amt",
                     "name": "request_payment",
-                    "args": {"policy_id": "POL-1001", "amount": 9999.0},
+                    "args": {"policy_id": "POL-MED-1001", "amount": 9999.0},
                 }
             ],
         )
 
     app = create_app(settings=settings, llm=FakeApiLLM(handler))
     with TestClient(app, raise_server_exceptions=False) as client:
-        session_id = _login(client)
+        session_id = _create_and_verify(client, "alice")
 
         bad_amt = client.post("/chat", json={"session_id": session_id, "message": "Pay 9999"})
         assert bad_amt.status_code == 200
@@ -228,7 +280,7 @@ def test_api_invalid_amount_and_llm_failure_return_clean_responses(tmp_path: Pat
             {
                 "step": "tool_call",
                 "tool": "request_payment",
-                "args": {"policy_id": "POL-1001", "amount": 9999.0},
+                "args": {"policy_id": "POL-MED-1001", "amount": 9999.0},
                 "status": "error",
                 "action_type": None,
                 "confirmation_id": None,
@@ -244,7 +296,7 @@ def test_api_invalid_amount_and_llm_failure_return_clean_responses(tmp_path: Pat
 def test_trace_never_exposes_sensitive_ids_or_secrets(api_client: tuple[TestClient, FakeApiLLM]) -> None:
     """Trace output must never contain session_id, customer_id, card numbers, CVV, or tracebacks."""
     client, _ = api_client
-    session_id = _login(client)
+    session_id = _create_and_verify(client, "alice")
 
     r1 = client.post("/chat", json={"session_id": session_id, "message": "Pay 100"})
     body = r1.json()

@@ -13,8 +13,10 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS customers (
     customer_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    email TEXT NOT NULL UNIQUE,
-    policy_number TEXT NOT NULL,
+    member_id TEXT NOT NULL UNIQUE,
+    dob TEXT NOT NULL,
+    zip_code TEXT NOT NULL,
+    email TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
 
@@ -22,6 +24,7 @@ CREATE TABLE IF NOT EXISTS policies (
     policy_id TEXT PRIMARY KEY,
     customer_id TEXT NOT NULL,
     policy_number TEXT NOT NULL UNIQUE,
+    policy_type TEXT NOT NULL,
     plan_name TEXT NOT NULL,
     premium_amount REAL NOT NULL,
     outstanding_balance REAL NOT NULL,
@@ -86,7 +89,9 @@ CREATE TABLE IF NOT EXISTS autopay_enrollments (
 
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
-    customer_id TEXT NOT NULL,
+    customer_id TEXT,
+    verified_policy_type TEXT,
+    verified_policy_id TEXT,
     completed_modules_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
     FOREIGN KEY (customer_id) REFERENCES customers(customer_id)
@@ -120,8 +125,29 @@ def db_session(db_path: str, immediate: bool = False) -> Iterator[sqlite3.Connec
         conn.close()
 
 
+def _needs_schema_upgrade(conn: sqlite3.Connection) -> bool:
+    cols = [r["name"] for r in conn.execute("PRAGMA table_info(customers);").fetchall()]
+    if not cols:
+        return False
+    return "member_id" not in cols
+
+
 def init_db(db_path: str) -> None:
-    """Create all database tables if they do not already exist."""
+    """Create or upgrade all database tables if they do not already match the current schema."""
     with db_session(db_path) as conn:
+        if _needs_schema_upgrade(conn):
+            logger.info("Upgrading legacy SQLite schema at %s", db_path)
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            for table in (
+                "sessions",
+                "autopay_enrollments",
+                "payments",
+                "pending_confirmations",
+                "payment_methods",
+                "policies",
+                "customers",
+            ):
+                conn.execute(f"DROP TABLE IF EXISTS {table};")
+            conn.execute("PRAGMA foreign_keys = ON;")
         conn.executescript(SCHEMA_SQL)
     logger.info("Initialized SQLite database schema at %s", db_path)

@@ -10,6 +10,7 @@ from app.tools.billing_tools import (
     request_autopay,
     request_payment,
     update_payment_method,
+    verify_member_identity,
 )
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "request_autopay",
     "request_payment",
     "update_payment_method",
+    "verify_member_identity",
 ]
